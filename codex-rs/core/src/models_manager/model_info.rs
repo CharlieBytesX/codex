@@ -281,8 +281,8 @@ pub(crate) fn find_model_info_for_slug(slug: &str) -> ModelInfo {
             base_instructions: BASE_INSTRUCTIONS.to_string(),
             supports_reasoning_summaries: false,
             support_verbosity: false,
-            // 64k context window is standard for DeepSeek V3/R1
-            context_window: Some(64_000),
+            // 128k context window for DeepSeek V3
+            context_window: Some(128_000),
             default_reasoning_level: Some(ReasoningEffort::Medium),
             truncation_policy: TruncationPolicyConfig::tokens(10_000),
             shell_type: ConfigShellToolType::Default,
@@ -295,8 +295,8 @@ pub(crate) fn find_model_info_for_slug(slug: &str) -> ModelInfo {
             base_instructions: BASE_INSTRUCTIONS.to_string(),
             supports_reasoning_summaries: true,
             support_verbosity: false,
-            // 64k context window is standard for DeepSeek V3/R1
-            context_window: Some(64_000),
+            // 128k context window for DeepSeek V3
+            context_window: Some(128_000),
             default_reasoning_level: Some(ReasoningEffort::High),
             truncation_policy: TruncationPolicyConfig::tokens(10_000),
             shell_type: ConfigShellToolType::Default,

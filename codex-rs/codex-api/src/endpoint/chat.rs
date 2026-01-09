@@ -59,11 +59,17 @@ impl<T: HttpTransport, A: AuthProvider> ChatClient<T, A> {
     ) -> Result<ResponseStream, ApiError> {
         use crate::requests::ChatRequestBuilder;
 
-        let request =
-            ChatRequestBuilder::new(model, &prompt.instructions, &prompt.input, &prompt.tools)
-                .conversation_id(conversation_id)
-                .session_source(session_source)
-                .build(self.streaming.provider())?;
+        let request = ChatRequestBuilder::new(
+            model,
+            &prompt.instructions,
+            &prompt.input,
+            &prompt.tools,
+            "auto",
+            prompt.parallel_tool_calls, // Restored to original setting
+        )
+        .conversation_id(conversation_id)
+        .session_source(session_source)
+        .build(self.streaming.provider())?;
 
         self.stream_request(request).await
     }

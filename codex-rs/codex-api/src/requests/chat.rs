@@ -12,6 +12,87 @@ use http::HeaderMap;
 use serde_json::Value;
 use serde_json::json;
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::Write;
+
+#[allow(dead_code)]
+pub fn log_to_file(message: &str) {
+    let log_file_path = std::env::var("CODEX_DEEPSEEK_DEBUG_LOG")
+        .unwrap_or_else(|_| "/tmp/codex-deepseek-debug.log".to_string());
+
+    // Use a simple timestamp without chrono
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let timestamp = format!("{:09}.{:06}", now.as_secs(), now.subsec_micros());
+
+    let log_line = format!("[{}] {}", timestamp, message);
+
+    // Write to file only
+    if let Ok(mut file) = File::create(&log_file_path) {
+        let _ = file.write_all(log_line.as_bytes());
+        let _ = file.write_all(b"\n");
+    }
+}
+
+#[allow(dead_code)]
+pub fn log_tool_call_analysis(messages: &[Value]) {
+    let mut tool_calls: Vec<String> = vec![];
+    let mut tool_responses: Vec<String> = vec![];
+
+    for (i, msg) in messages.iter().enumerate() {
+        if let Some(role) = msg.get("role").and_then(Value::as_str) {
+            if role == "assistant" {
+                if let Some(calls) = msg.get("tool_calls").and_then(Value::as_array) {
+                    for call in calls {
+                        if let Some(id) = call.get("id").and_then(Value::as_str) {
+                            if let Some(func) = call.get("function").and_then(|f| f.as_object()) {
+                                if let Some(name) = func.get("name").and_then(|n| n.as_str()) {
+                                    tool_calls.push(format!("[msg-{}] ID: {} - {}", i, id, name));
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if role == "tool" {
+                if let Some(call_id) = msg.get("tool_call_id").and_then(Value::as_str) {
+                    tool_responses.push(format!("[msg-{}] ID: {}", i, call_id));
+                }
+            }
+        }
+    }
+
+    let missing_calls: Vec<&String> = tool_calls
+        .iter()
+        .filter(|tc| {
+            !tool_responses.iter().any(|tr| {
+                tr.contains(
+                    &tc.split(" - ")
+                        .next()
+                        .and_then(|id| id.split("] ID: ").nth(1))
+                        .unwrap_or(""),
+                )
+            })
+        })
+        .collect();
+
+    log_to_file(&format!(
+        "=== TOOL ANALYSIS ===\nCalls ({}) = {}\nResponses ({}) = {}\nMissing = {}\n=====================",
+        tool_calls.len(),
+        if tool_calls.is_empty() {
+            "none".to_string()
+        } else {
+            tool_calls.join(", ")
+        },
+        tool_responses.len(),
+        if tool_responses.is_empty() {
+            "none".to_string()
+        } else {
+            tool_responses.join(", ")
+        },
+        missing_calls.len()
+    ));
+}
 
 /// Assembled request body plus headers for Chat Completions streaming calls.
 pub struct ChatRequest {
@@ -24,6 +105,8 @@ pub struct ChatRequestBuilder<'a> {
     instructions: &'a str,
     input: &'a [ResponseItem],
     tools: &'a [Value],
+    tool_choice: &'static str,
+    parallel_tool_calls: bool,
     conversation_id: Option<String>,
     session_source: Option<SessionSource>,
 }
@@ -34,12 +117,16 @@ impl<'a> ChatRequestBuilder<'a> {
         instructions: &'a str,
         input: &'a [ResponseItem],
         tools: &'a [Value],
+        tool_choice: &'static str,
+        parallel_tool_calls: bool,
     ) -> Self {
         Self {
             model,
             instructions,
             input,
             tools,
+            tool_choice,
+            parallel_tool_calls,
             conversation_id: None,
             session_source: None,
         }
@@ -56,6 +143,16 @@ impl<'a> ChatRequestBuilder<'a> {
     }
 
     pub fn build(self, _provider: &Provider) -> Result<ChatRequest, ApiError> {
+        // Collect tool call IDs that have corresponding outputs
+        let tool_call_ids_with_outputs: std::collections::HashSet<String> = self
+            .input
+            .iter()
+            .filter_map(|item| match item {
+                ResponseItem::FunctionCallOutput { call_id, .. } => Some(call_id.clone()),
+                _ => None,
+            })
+            .collect();
+
         let mut messages = Vec::<Value>::new();
         messages.push(json!({"role": "system", "content": self.instructions}));
 
@@ -65,7 +162,25 @@ impl<'a> ChatRequestBuilder<'a> {
         for item in input {
             match item {
                 ResponseItem::Message { role, .. } => last_emitted_role = Some(role.as_str()),
-                ResponseItem::FunctionCall { .. } | ResponseItem::LocalShellCall { .. } => {
+                ResponseItem::FunctionCall { call_id, .. } => {
+                    // Skip tool calls that don't have corresponding outputs
+                    if !tool_call_ids_with_outputs.contains(call_id) {
+                        tracing::debug!("Skipping tool call {} - no output found", call_id);
+                        continue;
+                    }
+                    last_emitted_role = Some("assistant")
+                }
+                ResponseItem::LocalShellCall { call_id, .. } => {
+                    // LocalShellCall has optional call_id
+                    if let Some(call_id) = call_id {
+                        if !tool_call_ids_with_outputs.contains(call_id) {
+                            tracing::debug!(
+                                "Skipping local shell call {} - no output found",
+                                call_id
+                            );
+                            continue;
+                        }
+                    }
                     last_emitted_role = Some("assistant")
                 }
                 ResponseItem::FunctionCallOutput { .. } => last_emitted_role = Some("tool"),
@@ -148,10 +263,92 @@ impl<'a> ChatRequestBuilder<'a> {
         }
 
         let mut last_assistant_text: Option<String> = None;
+        let mut emitted_tool_call_ids: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+
+        // Pre-compute the index of each FunctionCall and FunctionCallOutput for each call_id
+        let mut call_index: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        let mut output_index: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for (idx, item) in input.iter().enumerate() {
+            match item {
+                ResponseItem::FunctionCall { call_id, .. } => {
+                    if !call_index.contains_key(call_id) {
+                        call_index.insert(call_id.clone(), idx);
+                    }
+                }
+                ResponseItem::LocalShellCall { id, call_id, .. } => {
+                    let actual_call_id = call_id.clone().or(id.clone()).unwrap_or_default();
+                    if !call_index.contains_key(&actual_call_id) {
+                        call_index.insert(actual_call_id, idx);
+                    }
+                }
+                ResponseItem::CustomToolCall { call_id, .. } => {
+                    if !call_index.contains_key(call_id) {
+                        call_index.insert(call_id.clone(), idx);
+                    }
+                }
+                ResponseItem::FunctionCallOutput { call_id, .. } => {
+                    if !output_index.contains_key(call_id) {
+                        output_index.insert(call_id.clone(), idx);
+                    }
+                }
+                ResponseItem::CustomToolCallOutput { call_id, .. } => {
+                    if !output_index.contains_key(call_id) {
+                        output_index.insert(call_id.clone(), idx);
+                    }
+                }
+                _ => {}
+            }
+        }
 
         for (idx, item) in input.iter().enumerate() {
             match item {
                 ResponseItem::Message { role, content, .. } => {
+                    // For assistant messages, check if they appear between a tool call and its output
+                    if role == "assistant" {
+                        // Check if this assistant message should be filtered out
+                        // because it appears between a tool call and its response
+                        let mut should_skip = false;
+                        for (call_id, func_idx) in &call_index {
+                            if *func_idx < idx {
+                                // FunctionCall is before this message
+                                if let Some(out_idx) = output_index.get(call_id) {
+                                    if *out_idx > idx {
+                                        // FunctionCallOutput is after this message
+                                        // This means this assistant message is between tool call and response
+                                        // and should be filtered out
+                                        should_skip = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if should_skip {
+                            continue;
+                        }
+
+                        if let Some(prev) = &last_assistant_text
+                            && let Some(text) = content.iter().find_map(|c| match c {
+                                ContentItem::InputText { text }
+                                | ContentItem::OutputText { text } => Some(text),
+                                _ => None,
+                            })
+                            && prev == text
+                        {
+                            continue;
+                        }
+                        if let Some(text) = content.iter().find_map(|c| match c {
+                            ContentItem::InputText { text } | ContentItem::OutputText { text } => {
+                                Some(text)
+                            }
+                            _ => None,
+                        }) {
+                            last_assistant_text = Some(text.clone());
+                        }
+                    }
+
                     let mut text = String::new();
                     let mut items: Vec<Value> = Vec::new();
                     let mut saw_image = false;
@@ -170,15 +367,6 @@ impl<'a> ChatRequestBuilder<'a> {
                                 );
                             }
                         }
-                    }
-
-                    if role == "assistant" {
-                        if let Some(prev) = &last_assistant_text
-                            && prev == &text
-                        {
-                            continue;
-                        }
-                        last_assistant_text = Some(text.clone());
                     }
 
                     let content_value = if role == "assistant" {
@@ -204,6 +392,7 @@ impl<'a> ChatRequestBuilder<'a> {
                     call_id,
                     ..
                 } => {
+                    emitted_tool_call_ids.insert(call_id.clone());
                     let reasoning = reasoning_by_anchor_index.get(&idx).map(String::as_str);
                     let tool_call = json!({
                         "id": call_id,
@@ -217,13 +406,15 @@ impl<'a> ChatRequestBuilder<'a> {
                 }
                 ResponseItem::LocalShellCall {
                     id,
-                    call_id: _,
+                    call_id,
                     status,
                     action,
                 } => {
+                    let actual_call_id = call_id.clone().or(id.clone()).unwrap_or_default();
+                    emitted_tool_call_ids.insert(actual_call_id.clone());
                     let reasoning = reasoning_by_anchor_index.get(&idx).map(String::as_str);
                     let tool_call = json!({
-                        "id": id.clone().unwrap_or_default(),
+                        "id": actual_call_id,
                         "type": "local_shell_call",
                         "status": status,
                         "action": action,
@@ -255,14 +446,15 @@ impl<'a> ChatRequestBuilder<'a> {
                     }));
                 }
                 ResponseItem::CustomToolCall {
-                    id,
-                    call_id: _,
+                    id: _,
+                    call_id,
                     name,
                     input,
                     status: _,
                 } => {
+                    emitted_tool_call_ids.insert(call_id.clone());
                     let tool_call = json!({
-                        "id": id,
+                        "id": call_id,
                         "type": "custom",
                         "custom": {
                             "name": name,
@@ -296,7 +488,48 @@ impl<'a> ChatRequestBuilder<'a> {
             "messages": messages,
             "stream": true,
             "tools": self.tools,
+            "tool_choice": self.tool_choice,
+            "parallel_tool_calls": self.parallel_tool_calls,
         });
+
+        // Log request for debugging
+        log_to_file(&format!(
+            "=== BUILDING DEEPSEEK REQUEST ===\nModel: {}\nMessages count: {}\nTools count: {}",
+            self.model,
+            messages.len(),
+            self.tools.len()
+        ));
+        log_tool_call_analysis(&messages);
+
+        // Check for tool call/response mismatch
+        let tool_call_count = messages
+            .iter()
+            .filter(|m| {
+                m.get("role").and_then(Value::as_str) == Some("assistant")
+                    && m.get("tool_calls").is_some()
+            })
+            .count();
+        let tool_response_count = messages
+            .iter()
+            .filter(|m| m.get("role").and_then(Value::as_str) == Some("tool"))
+            .count();
+
+        if tool_call_count > 0 && tool_response_count == 0 {
+            log_to_file("ERROR: Tool calls found but NO tool responses!");
+        } else if tool_call_count > 0 {
+            log_to_file(&format!(
+                "OK: {} tool calls with {} tool responses",
+                tool_call_count, tool_response_count
+            ));
+        }
+
+        // Log full payload for deep debugging
+        if let Ok(payload_str) = serde_json::to_string_pretty(&payload) {
+            log_to_file(&format!(
+                "=== FULL REQUEST PAYLOAD ===\n{}\n================================",
+                payload_str
+            ));
+        }
 
         let mut headers = build_conversation_headers(self.conversation_id);
         if let Some(subagent) = subagent_header(&self.session_source) {
@@ -313,6 +546,22 @@ impl<'a> ChatRequestBuilder<'a> {
 fn push_tool_call_message(messages: &mut Vec<Value>, tool_call: Value, reasoning: Option<&str>) {
     // Chat Completions requires that tool calls are grouped into a single assistant message
     // (with `tool_calls: [...]`) followed by tool role responses.
+    // Skip if this call_id is already present (prevent duplicate tool_calls in assistant messages)
+    if let Some(call_id) = tool_call.get("id").and_then(Value::as_str) {
+        if let Some(Value::Object(last_msg)) = messages.last() {
+            if last_msg.get("role").and_then(Value::as_str) == Some("assistant") {
+                if let Some(existing_calls) = last_msg.get("tool_calls").and_then(Value::as_array) {
+                    if existing_calls
+                        .iter()
+                        .any(|tc| tc.get("id").and_then(Value::as_str) == Some(call_id))
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
     if let Some(Value::Object(obj)) = messages.last_mut()
         && obj.get("role").and_then(Value::as_str) == Some("assistant")
         && obj.get("content").is_some_and(Value::is_null)
@@ -387,7 +636,7 @@ mod tests {
                 text: "hi".to_string(),
             }],
         }];
-        let req = ChatRequestBuilder::new("gpt-test", "inst", &prompt_input, &[])
+        let req = ChatRequestBuilder::new("gpt-test", "inst", &prompt_input, &[], "auto", true)
             .conversation_id(Some("conv-1".into()))
             .session_source(Some(SessionSource::SubAgent(SubAgentSource::Review)))
             .build(&provider())
@@ -458,7 +707,7 @@ mod tests {
             },
         ];
 
-        let req = ChatRequestBuilder::new("gpt-test", "inst", &prompt_input, &[])
+        let req = ChatRequestBuilder::new("gpt-test", "inst", &prompt_input, &[], "auto", true)
             .build(&provider())
             .expect("request");
 

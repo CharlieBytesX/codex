@@ -259,8 +259,8 @@ impl ModelProviderInfo {
             name: "DeepSeek".into(),
             // Base URL for DeepSeek API - users can override in config.toml
             base_url: Some("https://api.deepseek.com".into()),
-            // No default env_key - users configure via config.toml
-            env_key: None,
+            // Default environment variable for API key
+            env_key: Some("DEEPSEEK_API_KEY".to_string()),
             env_key_instructions: None,
             experimental_bearer_token: None,
             // DeepSeek uses Chat Completions API, NOT Responses API
