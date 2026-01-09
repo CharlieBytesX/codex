@@ -25,6 +25,7 @@ use crate::git_info::resolve_root_git_project_for_trust;
 use crate::model_provider_info::LMSTUDIO_OSS_PROVIDER_ID;
 use crate::model_provider_info::ModelProviderInfo;
 use crate::model_provider_info::OLLAMA_OSS_PROVIDER_ID;
+use crate::model_provider_info::WireApi;
 use crate::model_provider_info::built_in_model_providers;
 use crate::project_doc::DEFAULT_PROJECT_DOC_FILENAME;
 use crate::project_doc::LOCAL_PROJECT_DOC_FILENAME;
@@ -1200,8 +1201,51 @@ impl Config {
 
         let mut model_providers = built_in_model_providers();
         // Merge user-defined providers into the built-in list.
-        for (key, provider) in cfg.model_providers.into_iter() {
-            model_providers.entry(key).or_insert(provider);
+        // For existing providers (like deepseek), merge user overrides with built-in defaults
+        // so users only need to specify the fields they want to override (e.g., experimental_bearer_token).
+        for (key, user_provider) in cfg.model_providers.into_iter() {
+            if let Some(builtin) = model_providers.get(&key) {
+                // Merge: use user value if Some, otherwise keep built-in default
+                let merged = ModelProviderInfo {
+                    name: user_provider.name,
+                    base_url: user_provider.base_url.or_else(|| builtin.base_url.clone()),
+                    env_key: user_provider.env_key.or_else(|| builtin.env_key.clone()),
+                    env_key_instructions: user_provider
+                        .env_key_instructions
+                        .or_else(|| builtin.env_key_instructions.clone()),
+                    experimental_bearer_token: user_provider
+                        .experimental_bearer_token
+                        .or_else(|| builtin.experimental_bearer_token.clone()),
+                    wire_api: if user_provider.wire_api != WireApi::default() {
+                        user_provider.wire_api
+                    } else {
+                        builtin.wire_api
+                    },
+                    query_params: user_provider
+                        .query_params
+                        .or_else(|| builtin.query_params.clone()),
+                    http_headers: user_provider
+                        .http_headers
+                        .or_else(|| builtin.http_headers.clone()),
+                    env_http_headers: user_provider
+                        .env_http_headers
+                        .or_else(|| builtin.env_http_headers.clone()),
+                    request_max_retries: user_provider
+                        .request_max_retries
+                        .or(builtin.request_max_retries),
+                    stream_max_retries: user_provider
+                        .stream_max_retries
+                        .or(builtin.stream_max_retries),
+                    stream_idle_timeout_ms: user_provider
+                        .stream_idle_timeout_ms
+                        .or(builtin.stream_idle_timeout_ms),
+                    requires_openai_auth: user_provider.requires_openai_auth,
+                };
+                model_providers.insert(key, merged);
+            } else {
+                // New provider, insert as-is
+                model_providers.insert(key, user_provider);
+            }
         }
 
         let model_provider_id = model_provider

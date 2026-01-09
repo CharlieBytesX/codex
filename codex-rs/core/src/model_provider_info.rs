@@ -253,6 +253,33 @@ impl ModelProviderInfo {
     pub fn is_openai(&self) -> bool {
         self.name == OPENAI_PROVIDER_NAME
     }
+
+    pub fn create_deepseek_provider() -> ModelProviderInfo {
+        ModelProviderInfo {
+            name: "DeepSeek".into(),
+            // Base URL for DeepSeek API - users can override in config.toml
+            base_url: Some("https://api.deepseek.com".into()),
+            // No default env_key - users configure via config.toml
+            env_key: None,
+            env_key_instructions: None,
+            experimental_bearer_token: None,
+            // DeepSeek uses Chat Completions API, NOT Responses API
+            wire_api: WireApi::Chat,
+            query_params: None,
+            http_headers: Some(
+                [("version".to_string(), env!("CARGO_PKG_VERSION").to_string())]
+                    .into_iter()
+                    .collect(),
+            ),
+            env_http_headers: None,
+            // Use global defaults for retry/timeout unless overridden in config.toml.
+            request_max_retries: None,
+            stream_max_retries: None,
+            stream_idle_timeout_ms: None,
+            // DeepSeek does not require OpenAI auth flow
+            requires_openai_auth: false,
+        }
+    }
 }
 
 pub const DEFAULT_LMSTUDIO_PORT: u16 = 1234;
@@ -260,6 +287,7 @@ pub const DEFAULT_OLLAMA_PORT: u16 = 11434;
 
 pub const LMSTUDIO_OSS_PROVIDER_ID: &str = "lmstudio";
 pub const OLLAMA_OSS_PROVIDER_ID: &str = "ollama";
+pub const DEEPSEEK_PROVIDER_ID: &str = "deepseek";
 
 /// Built-in default provider list.
 pub fn built_in_model_providers() -> HashMap<String, ModelProviderInfo> {
@@ -271,6 +299,7 @@ pub fn built_in_model_providers() -> HashMap<String, ModelProviderInfo> {
     // `model_providers` in config.toml to add their own providers.
     [
         ("openai", P::create_openai_provider()),
+        (DEEPSEEK_PROVIDER_ID, P::create_deepseek_provider()),
         (
             OLLAMA_OSS_PROVIDER_ID,
             create_oss_provider(DEFAULT_OLLAMA_PORT, WireApi::Chat),
@@ -381,6 +410,33 @@ query_params = { api-version = "2025-04-01-preview" }
         };
 
         let provider: ModelProviderInfo = toml::from_str(azure_provider_toml).unwrap();
+        assert_eq!(expected_provider, provider);
+    }
+
+    #[test]
+    fn test_deserialize_deepseek_model_provider_toml() {
+        let deepseek_provider_toml = r#"
+name = "DeepSeek"
+base_url = "https://api.deepseek.com"
+experimental_bearer_token = "sk-test-key-12345"
+        "#;
+        let expected_provider = ModelProviderInfo {
+            name: "DeepSeek".into(),
+            base_url: Some("https://api.deepseek.com".into()),
+            env_key: None,
+            env_key_instructions: None,
+            experimental_bearer_token: Some("sk-test-key-12345".into()),
+            wire_api: WireApi::Chat,
+            query_params: None,
+            http_headers: None,
+            env_http_headers: None,
+            request_max_retries: None,
+            stream_max_retries: None,
+            stream_idle_timeout_ms: None,
+            requires_openai_auth: false,
+        };
+
+        let provider: ModelProviderInfo = toml::from_str(deepseek_provider_toml).unwrap();
         assert_eq!(expected_provider, provider);
     }
 

@@ -275,6 +275,34 @@ pub(crate) fn find_model_info_for_slug(slug: &str) -> ModelInfo {
             truncation_policy: TruncationPolicyConfig::bytes(10_000),
             context_window: Some(CONTEXT_WINDOW_272K),
         )
+    } else if slug.starts_with("deepseek-chat") {
+        model_info!(
+            slug,
+            base_instructions: BASE_INSTRUCTIONS.to_string(),
+            supports_reasoning_summaries: false,
+            support_verbosity: false,
+            // 64k context window is standard for DeepSeek V3/R1
+            context_window: Some(64_000),
+            default_reasoning_level: Some(ReasoningEffort::Medium),
+            truncation_policy: TruncationPolicyConfig::tokens(10_000),
+            shell_type: ConfigShellToolType::Default,
+            supports_parallel_tool_calls: true,
+            experimental_supported_tools: Vec::new(),
+        )
+    } else if slug.starts_with("deepseek-reasoner") {
+        model_info!(
+            slug,
+            base_instructions: BASE_INSTRUCTIONS.to_string(),
+            supports_reasoning_summaries: true,
+            support_verbosity: false,
+            // 64k context window is standard for DeepSeek V3/R1
+            context_window: Some(64_000),
+            default_reasoning_level: Some(ReasoningEffort::High),
+            truncation_policy: TruncationPolicyConfig::tokens(10_000),
+            shell_type: ConfigShellToolType::Default,
+            supports_parallel_tool_calls: false, // Reasoner doesn't support tools
+            experimental_supported_tools: Vec::new(),
+        )
     } else {
         warn!("Unknown model {slug} is used. This will degrade the performance of Codex.");
         model_info!(

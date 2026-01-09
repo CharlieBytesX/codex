@@ -197,6 +197,11 @@ fn maybe_push_chat_wire_api_deprecation(
         return;
     }
 
+    // Don't warn for non-OpenAI providers that only support Chat API (e.g., DeepSeek)
+    if !config.model_provider.is_openai() {
+        return;
+    }
+
     if CHAT_WIRE_API_DEPRECATION_EMITTED
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()

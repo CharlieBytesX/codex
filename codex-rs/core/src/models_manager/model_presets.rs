@@ -178,6 +178,53 @@ static PRESETS: Lazy<Vec<ModelPreset>> = Lazy::new(|| {
             show_in_picker: false,
             supported_in_api: true,
         },
+        // DeepSeek models - requires DeepSeek provider configuration
+        ModelPreset {
+            id: "deepseek-chat".to_string(),
+            model: "deepseek-chat".to_string(),
+            display_name: "deepseek-chat".to_string(),
+            description: "DeepSeek-V3.2 general purpose model with tool calling support.".to_string(),
+            default_reasoning_effort: ReasoningEffort::Medium,
+            supported_reasoning_efforts: vec![
+                ReasoningEffortPreset {
+                    effort: ReasoningEffort::Low,
+                    description: "Fast responses with lighter reasoning".to_string(),
+                },
+                ReasoningEffortPreset {
+                    effort: ReasoningEffort::Medium,
+                    description: "Balanced speed and reasoning depth".to_string(),
+                },
+                ReasoningEffortPreset {
+                    effort: ReasoningEffort::High,
+                    description: "Greater reasoning depth for complex problems".to_string(),
+                },
+            ],
+            is_default: false,
+            upgrade: None,
+            show_in_picker: true,
+            supported_in_api: true,
+        },
+        ModelPreset {
+            id: "deepseek-reasoner".to_string(),
+            model: "deepseek-reasoner".to_string(),
+            display_name: "deepseek-reasoner".to_string(),
+            description: "DeepSeek-R1 reasoning model (no tool calling support).".to_string(),
+            default_reasoning_effort: ReasoningEffort::High,
+            supported_reasoning_efforts: vec![
+                ReasoningEffortPreset {
+                    effort: ReasoningEffort::Medium,
+                    description: "Balanced reasoning depth".to_string(),
+                },
+                ReasoningEffortPreset {
+                    effort: ReasoningEffort::High,
+                    description: "Deep reasoning for complex problems".to_string(),
+                },
+            ],
+            is_default: false,
+            upgrade: None,
+            show_in_picker: true,
+            supported_in_api: true,
+        },
         // Deprecated models.
         ModelPreset {
             id: "gpt-5-codex".to_string(),
