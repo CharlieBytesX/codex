@@ -1,4 +1,5 @@
 pub mod apply_patch;
+pub mod exa_web_search;
 mod grep_files;
 mod list_dir;
 mod mcp;

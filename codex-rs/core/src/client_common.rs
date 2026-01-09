@@ -186,6 +186,11 @@ pub(crate) mod tools {
         },
         #[serde(rename = "custom")]
         Freeform(FreeformTool),
+        /// Exa web search tool for providers that don't support the native web_search tool
+        /// (e.g., DeepSeek which uses Chat API instead of Responses API).
+        /// Uses Exa's public MCP server at https://mcp.exa.ai/mcp
+        #[serde(rename = "function")]
+        ExaWebSearch(ExaWebSearchTool),
     }
 
     impl ToolSpec {
@@ -195,6 +200,7 @@ pub(crate) mod tools {
                 ToolSpec::LocalShell {} => "local_shell",
                 ToolSpec::WebSearch { .. } => "web_search",
                 ToolSpec::Freeform(tool) => tool.name.as_str(),
+                ToolSpec::ExaWebSearch(_) => "exa_web_search",
             }
         }
     }
@@ -211,6 +217,12 @@ pub(crate) mod tools {
         pub(crate) r#type: String,
         pub(crate) syntax: String,
         pub(crate) definition: String,
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+    pub struct ExaWebSearchTool {
+        pub(crate) name: String,
+        pub(crate) description: String,
     }
 
     #[derive(Debug, Clone, Serialize, PartialEq)]

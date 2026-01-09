@@ -522,7 +522,7 @@ impl Session {
             auth_manager,
             model_info.clone(),
             otel_manager,
-            provider,
+            provider.clone(),
             session_configuration.model_reasoning_effort,
             session_configuration.model_reasoning_summary,
             conversation_id,
@@ -532,6 +532,7 @@ impl Session {
         let tools_config = ToolsConfig::new(&ToolsConfigParams {
             model_info: &model_info,
             features: &per_turn_config.features,
+            wire_api: provider.wire_api,
         });
 
         TurnContext {
@@ -2224,9 +2225,11 @@ async fn spawn_review_thread(
     review_features
         .disable(crate::features::Feature::WebSearchRequest)
         .disable(crate::features::Feature::WebSearchCached);
+    let provider = parent_turn_context.client.get_provider();
     let tools_config = ToolsConfig::new(&ToolsConfigParams {
         model_info: &review_model_info,
         features: &review_features,
+        wire_api: provider.wire_api,
     });
 
     let base_instructions = REVIEW_PROMPT.to_string();

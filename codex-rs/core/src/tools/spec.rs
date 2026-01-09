@@ -2,9 +2,11 @@ use crate::client_common::tools::ResponsesApiTool;
 use crate::client_common::tools::ToolSpec;
 use crate::features::Feature;
 use crate::features::Features;
+use crate::model_provider_info::WireApi;
 use crate::tools::handlers::PLAN_TOOL;
 use crate::tools::handlers::apply_patch::create_apply_patch_freeform_tool;
 use crate::tools::handlers::apply_patch::create_apply_patch_json_tool;
+use crate::tools::handlers::exa_web_search::ExaWebSearchHandler;
 use crate::tools::registry::ToolRegistryBuilder;
 use codex_protocol::openai_models::ApplyPatchToolType;
 use codex_protocol::openai_models::ConfigShellToolType;
@@ -22,12 +24,14 @@ pub(crate) struct ToolsConfig {
     pub apply_patch_tool_type: Option<ApplyPatchToolType>,
     pub web_search_request: bool,
     pub web_search_cached: bool,
+    pub use_exa_web_search: bool,
     pub experimental_supported_tools: Vec<String>,
 }
 
 pub(crate) struct ToolsConfigParams<'a> {
     pub(crate) model_info: &'a ModelInfo,
     pub(crate) features: &'a Features,
+    pub(crate) wire_api: WireApi,
 }
 
 impl ToolsConfig {
@@ -35,6 +39,7 @@ impl ToolsConfig {
         let ToolsConfigParams {
             model_info,
             features,
+            wire_api,
         } = params;
         let include_apply_patch_tool = features.enabled(Feature::ApplyPatchFreeform);
         let include_web_search_request = features.enabled(Feature::WebSearchRequest);
@@ -65,11 +70,15 @@ impl ToolsConfig {
             }
         };
 
+        let use_exa_web_search =
+            (include_web_search_request || include_web_search_cached) && *wire_api == WireApi::Chat;
+
         Self {
             shell_type,
             apply_patch_tool_type,
             web_search_request: include_web_search_request,
             web_search_cached: include_web_search_cached,
+            use_exa_web_search,
             experimental_supported_tools: model_info.experimental_supported_tools.clone(),
         }
     }
@@ -413,6 +422,55 @@ fn create_view_image_tool() -> ToolSpec {
             required: Some(vec!["path".to_string()]),
             additional_properties: Some(false.into()),
         },
+    })
+}
+
+fn create_exa_web_search_tool() -> ToolSpec {
+    let mut properties = BTreeMap::new();
+    properties.insert(
+        "query".to_string(),
+        JsonSchema::String {
+            description: Some("Web search query".to_string()),
+        },
+    );
+    properties.insert(
+        "num_results".to_string(),
+        JsonSchema::Number {
+            description: Some("Number of search results to return (default: 8)".to_string()),
+        },
+    );
+    properties.insert(
+        "livecrawl".to_string(),
+        JsonSchema::String {
+            description: Some(
+                "Live crawl mode - 'fallback': use live crawling as backup if cached content unavailable, 'preferred': prioritize live crawling (default: 'fallback')"
+                    .to_string(),
+            ),
+        },
+    );
+    properties.insert(
+        "search_type".to_string(),
+        JsonSchema::String {
+            description: Some(
+                "Search type - 'auto': balanced search (default), 'fast': quick results, 'deep': comprehensive search"
+                    .to_string(),
+            ),
+        },
+    );
+    properties.insert(
+        "context_max_characters".to_string(),
+        JsonSchema::Number {
+            description: Some(
+                "Maximum characters for context string optimized for LLMs (default: 10000)"
+                    .to_string(),
+            ),
+        },
+    );
+
+    ToolSpec::ExaWebSearch(crate::client_common::tools::ExaWebSearchTool {
+        name: "exa_web_search".to_string(),
+        description: "Search the web using Exa's AI-powered search engine. Returns relevant results with content and sources."
+            .to_string(),
     })
 }
 
@@ -1094,7 +1152,13 @@ pub(crate) fn build_specs(
     }
 
     // Prefer web_search_cached flag over web_search_request
-    if config.web_search_cached {
+    // For Chat API providers (e.g., DeepSeek), use Exa web search
+    // For Responses API providers (e.g., OpenAI), use native web_search tool
+    if config.use_exa_web_search {
+        let exa_web_search_handler = Arc::new(ExaWebSearchHandler);
+        builder.push_spec(create_exa_web_search_tool());
+        builder.register_handler("exa_web_search", exa_web_search_handler);
+    } else if config.web_search_cached {
         builder.push_spec(ToolSpec::WebSearch {
             external_web_access: Some(false),
         });
@@ -1131,6 +1195,7 @@ pub(crate) fn build_specs(
 mod tests {
     use crate::client_common::tools::FreeformTool;
     use crate::config::test_config;
+    use crate::model_provider_info::WireApi;
     use crate::models_manager::manager::ModelsManager;
     use crate::tools::registry::ConfiguredToolSpec;
     use mcp_types::ToolInputSchema;
@@ -1144,6 +1209,7 @@ mod tests {
             ToolSpec::LocalShell {} => "local_shell",
             ToolSpec::WebSearch { .. } => "web_search",
             ToolSpec::Freeform(FreeformTool { name, .. }) => name,
+            ToolSpec::ExaWebSearch(_) => "exa_web_search",
         }
     }
 
@@ -1220,7 +1286,10 @@ mod tests {
             ToolSpec::Function(ResponsesApiTool { parameters, .. }) => {
                 strip_descriptions_schema(parameters);
             }
-            ToolSpec::Freeform(_) | ToolSpec::LocalShell {} | ToolSpec::WebSearch { .. } => {}
+            ToolSpec::Freeform(_)
+            | ToolSpec::LocalShell {}
+            | ToolSpec::WebSearch { .. }
+            | ToolSpec::ExaWebSearch(_) => {}
         }
     }
 
@@ -1234,6 +1303,7 @@ mod tests {
         let config = ToolsConfig::new(&ToolsConfigParams {
             model_info: &model_info,
             features: &features,
+            wire_api: WireApi::Responses,
         });
         let (tools, _) = build_specs(&config, None).build();
 
@@ -1292,6 +1362,7 @@ mod tests {
         let tools_config = ToolsConfig::new(&ToolsConfigParams {
             model_info: &model_info,
             features,
+            wire_api: WireApi::Responses,
         });
         let (tools, _) = build_specs(&tools_config, Some(HashMap::new())).build();
         let tool_names = tools.iter().map(|t| t.spec.name()).collect::<Vec<_>>();
@@ -1308,6 +1379,7 @@ mod tests {
         let tools_config = ToolsConfig::new(&ToolsConfigParams {
             model_info: &model_info,
             features: &features,
+            wire_api: WireApi::Responses,
         });
         let (tools, _) = build_specs(&tools_config, None).build();
 
@@ -1331,6 +1403,7 @@ mod tests {
         let tools_config = ToolsConfig::new(&ToolsConfigParams {
             model_info: &model_info,
             features: &features,
+            wire_api: WireApi::Responses,
         });
         let (tools, _) = build_specs(&tools_config, None).build();
 
@@ -1533,6 +1606,7 @@ mod tests {
         let tools_config = ToolsConfig::new(&ToolsConfigParams {
             model_info: &model_info,
             features: &features,
+            wire_api: WireApi::Responses,
         });
         let (tools, _) = build_specs(&tools_config, Some(HashMap::new())).build();
 
@@ -1554,6 +1628,7 @@ mod tests {
         let tools_config = ToolsConfig::new(&ToolsConfigParams {
             model_info: &model_info,
             features: &features,
+            wire_api: WireApi::Responses,
         });
         let (tools, _) = build_specs(&tools_config, None).build();
 
@@ -1572,6 +1647,7 @@ mod tests {
         let tools_config = ToolsConfig::new(&ToolsConfigParams {
             model_info: &model_info,
             features: &features,
+            wire_api: WireApi::Responses,
         });
         let (tools, _) = build_specs(&tools_config, None).build();
 
@@ -1603,6 +1679,7 @@ mod tests {
         let tools_config = ToolsConfig::new(&ToolsConfigParams {
             model_info: &model_info,
             features: &features,
+            wire_api: WireApi::Responses,
         });
         let (tools, _) = build_specs(
             &tools_config,
@@ -1697,6 +1774,7 @@ mod tests {
         let tools_config = ToolsConfig::new(&ToolsConfigParams {
             model_info: &model_info,
             features: &features,
+            wire_api: WireApi::Responses,
         });
 
         // Intentionally construct a map with keys that would sort alphabetically.
@@ -1774,6 +1852,7 @@ mod tests {
         let tools_config = ToolsConfig::new(&ToolsConfigParams {
             model_info: &model_info,
             features: &features,
+            wire_api: WireApi::Responses,
         });
 
         let (tools, _) = build_specs(
@@ -1831,6 +1910,7 @@ mod tests {
         let tools_config = ToolsConfig::new(&ToolsConfigParams {
             model_info: &model_info,
             features: &features,
+            wire_api: WireApi::Responses,
         });
 
         let (tools, _) = build_specs(
@@ -1885,6 +1965,7 @@ mod tests {
         let tools_config = ToolsConfig::new(&ToolsConfigParams {
             model_info: &model_info,
             features: &features,
+            wire_api: WireApi::Responses,
         });
 
         let (tools, _) = build_specs(
@@ -1941,6 +2022,7 @@ mod tests {
         let tools_config = ToolsConfig::new(&ToolsConfigParams {
             model_info: &model_info,
             features: &features,
+            wire_api: WireApi::Responses,
         });
 
         let (tools, _) = build_specs(
@@ -2053,6 +2135,7 @@ Examples of valid command strings:
         let tools_config = ToolsConfig::new(&ToolsConfigParams {
             model_info: &model_info,
             features: &features,
+            wire_api: WireApi::Responses,
         });
         let (tools, _) = build_specs(
             &tools_config,
